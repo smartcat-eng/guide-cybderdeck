@@ -1,17 +1,155 @@
 <!DOCTYPE html>
-<html>
+<html lang="en">
 <head>
-    <meta charset="utf-8">
-    <title>GUIDE GPS</title>
-    <link rel ="stylesheet" href="/static/style.css">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>GUIDE GPS</title>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
+<style>
+  :root {
+    --bg: #0a0c0c;
+    --highlight: #46c016;
+    --text: #ffffff;
+    --size: 44px;
+  }
+  html, body { height: 100%; margin: 0; background: var(--bg); }
+  body { font-family: FreeSans, Arial, Helvetica, sans-serif; color: var(--text); }
+
+  #map { position: absolute; inset: 0; background: var(--bg); }
+  /* dark map tiles to match the menu */
+  .leaflet-tile-pane { filter: invert(1) hue-rotate(180deg) brightness(.85) contrast(.9); }
+
+  #rows {
+    position: absolute; z-index: 1000; top: 0; left: 0;
+    width: min(340px, 100%);
+    background: var(--bg);
+    border-right: 2px solid var(--highlight);
+    border-bottom: 2px solid var(--highlight);
+  }
+  .row {
+    height: var(--size); line-height: var(--size);
+    padding: 0 20px; font-size: 22px; white-space: pre;
+    display: flex; justify-content: space-between;
+  }
+  .row.highlight { background: var(--highlight); }
+  .row.click { cursor: pointer; }
+  .row.click:focus-visible { outline: 2px solid var(--text); outline-offset: -2px; }
+  .leaflet-control-attribution { background: var(--bg) !important; color: var(--text) !important; }
+  .leaflet-control-attribution a { color: var(--highlight) !important; }
+</style>
 </head>
 <body>
-    <div><span class="label">Fix:</span><span id="fix">--</span></div>
-    <div><span class="label">Latitude:</span><span id="lat">--</span></div>
-    <div><span class="label">Longitude:</span><span id="lon">--</span></div>
-    <div><span class="label">Altitude:</span><span id="alt">--</span></div>
-    <div><span class="label">Satellites:</span><span id="sats">--</span></div>
-    <div><span class="label">HDOP:</span><span id="hdop">--</span></div>
-    <script src="/static/script.js"></script>
+<div id="map"></div>
+<div id="rows"></div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
+<script>
+  const pollMs =1000
+  const startView =[39.27, -76.80]
+  const startZoom =4
+  const fixZoom =17
+  const threshold =2   // meters, ignore GPS jitter smaller than this
+
+  const names =["Status", "Lat", "Lon", "Alt", "Sats", "HDOP", "Follow"]
+  const green ="#46c016"
+
+  const map =L.map("map").setView(startView, startZoom)
+  L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
+    maxZoom: 19,
+    attribution: "&copy; <a href='https://www.openstreetmap.org/copyright'>OpenStreetMap</a>"
+  }).addTo(map)
+
+  const trail =L.polyline([], {color: green, weight: 4}).addTo(map)
+  const me =L.circleMarker(startView, {radius: 9, color: "#ffffff", weight: 3, fillColor: green, fillOpacity: 1})
+
+  // build the rows once, same ">  Name" look as the menu
+  const rowsDiv =document.getElementById("rows")
+  const values =[]
+  names.forEach((n, i) => {
+    const row =document.createElement("div")
+    row.className ="row" + (i == 0 ? " highlight" : "")
+    row.append(">  " + n)
+    const v =document.createElement("span")
+    row.append(v)
+    values.push(v)
+    rowsDiv.append(row)
+    if (n == "Follow") {
+      row.className ="row click"
+      row.tabIndex =0
+      row.onclick =toggleFollow
+      row.onkeydown =e => { if (e.key == "Enter" || e.key == " ") toggleFollow() }
+    }
+  })
+
+  let following =true
+  let placed =false
+  let hadFix =false
+  let centered =false
+
+  function setFollow(on) {
+    following =on
+    values[6].textContent =on ? "ON" : "OFF"
+  }
+  function toggleFollow() {
+    setFollow(!following)
+    if (following && placed) map.setView(me.getLatLng(), Math.max(map.getZoom(), fixZoom))
+  }
+  setFollow(true)
+  map.on("dragstart", () => setFollow(false))   // dragging the map stops following
+
+  function show(status, lat, lon, alt, sats, hdop) {
+    values[0].textContent =status
+    values[1].textContent =lat
+    values[2].textContent =lon
+    values[3].textContent =alt
+    values[4].textContent =sats
+    values[5].textContent =hdop
+  }
+
+  function update(g) {
+    if (g.lat === null || g.lon === null) {
+      show("Searching", "-", "-", "-", g.sats, "-")
+      return
+    }
+    const ll =[g.lat, g.lon]
+    me.setLatLng(ll)
+    if (!placed) {
+      me.addTo(map)
+      placed =true
+    }
+    if (!hadFix && !centered) {   // no fix yet: show the last known spot once
+      map.setView(ll, fixZoom)
+      centered =true
+    }
+    if (g.fix) {
+      const pts =trail.getLatLngs()
+      const last =pts[pts.length - 1]
+      if (!last || map.distance(last, ll) > threshold) trail.addLatLng(ll)
+      if (following) {
+        if (!hadFix) map.setView(ll, fixZoom)
+        else map.panTo(ll)
+      }
+      hadFix =true
+    }
+    show(g.fix ? "Fix" : "Last known",
+         g.lat.toFixed(5), g.lon.toFixed(5),
+         g.alt != null ? g.alt.toFixed(1) + " m" : "-",
+         g.sats,
+         g.hdop != null ? g.hdop.toFixed(1) : "-")
+  }
+
+  async function poll() {
+    try {
+      const res =await fetch("/api/gps", {cache: "no-store"})
+      if (!res.ok) throw new Error(res.status)
+      update(await res.json())
+    } catch (err) {
+      show("No server", "-", "-", "-", "-", "-")
+    }
+  }
+
+  poll()
+  setInterval(poll, pollMs)
+</script>
 </body>
 </html>
