@@ -35,8 +35,11 @@ while not mouse.is_open():
 
 while True:
     press = False
+    pressR = False
     if(clickL.value() == 0):
         press = True
+    if(clickR.value() == 0):
+        pressR = True
     
     xValue = (vX.read_u16() / 65536) - .5
     yValue = (vY.read_u16() / 65536) - .5
@@ -45,6 +48,7 @@ while True:
     speedX = int(findSpeed(xValue)) * sensitivity
     speedY = int(findSpeed(yValue)) * -sensitivity
 
-    mouse.move_by(speedX, speed
+    mouse.move_by(speedX, speedY)
     mouse.click_left(press)
+    mouse.click_right(press)
     time.sleep_ms(5)
